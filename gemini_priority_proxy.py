@@ -33,6 +33,8 @@ DEFAULT_UPSTREAM = os.environ.get(
 )
 DEFAULT_TIER = os.environ.get("SERVICE_TIER", "priority")
 DEFAULT_API_KEY = os.environ.get("GEMINI_API_KEY", "")
+# Generations can idle for minutes before the first token arrives.
+DEFAULT_TIMEOUT = float(os.environ.get("UPSTREAM_TIMEOUT", "600"))
 
 # Hop-by-hop headers that should not be forwarded
 HOP_BY_HOP = {
@@ -132,10 +134,38 @@ class GeminiPriorityProxyHandler(http.server.BaseHTTPRequestHandler):
 
         upstream_base = self.server.upstream_url.rstrip("/")
         clean_path = path.lstrip("/")
-        return f"{upstream_base}/{clean_path}" if clean_path else upstream_base
+        target_url = f"{upstream_base}/{clean_path}" if clean_path else upstream_base
+
+        # The client controls only the path appended to the configured
+        # upstream, so the scheme can never be chosen by the request.
+        parsed = urllib.parse.urlsplit(target_url)
+        if parsed.scheme not in ("http", "https") or not parsed.hostname:
+            raise ValueError(f"refusing non-HTTP(S) upstream URL: {target_url}")
+        return target_url
+
+    def _send_proxy_error(self, message):
+        print(f"[fatal] [CONNECTION ERROR] {message}")
+        if getattr(self, "_response_started", False):
+            return
+        err_msg = json.dumps({
+            "error": {
+                "message": message,
+                "type": "proxy_error",
+            }
+        }).encode("utf-8")
+        self.send_response(502)
+        self._send_cors_headers()
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(err_msg)))
+        self.end_headers()
+        self.wfile.write(err_msg)
 
     def _forward_request(self, method: str, body: bytes | None):
-        target_url = self._resolve_target_url()
+        try:
+            target_url = self._resolve_target_url()
+        except ValueError as e:
+            self._send_proxy_error(f"Proxy configuration error: {e}")
+            return
         print(f"[forward] [FORWARD] {method} {self.path} -> {target_url}")
 
         req = urllib.request.Request(target_url, data=body, method=method)
@@ -155,25 +185,19 @@ class GeminiPriorityProxyHandler(http.server.BaseHTTPRequestHandler):
                 req.add_header("Content-Type", "application/json")
 
         try:
-            with urllib.request.urlopen(req) as resp:
+            # The URL is the configured upstream base plus the client's path,
+            # already restricted to http/https above, so no upload/file scheme
+            # can reach urlopen.
+            with urllib.request.urlopen(  # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected
+                req, timeout=self.server.upstream_timeout
+            ) as resp:
                 self._stream_response(resp)
         except urllib.error.HTTPError as e:
             print(f"[error] [UPSTREAM ERROR] HTTP {e.code} for {target_url}")
-            self._stream_response(e)
+            with e:
+                self._stream_response(e)
         except Exception as e:
-            print(f"[fatal] [CONNECTION ERROR] {e}")
-            err_msg = json.dumps({
-                "error": {
-                    "message": f"Proxy connection error: {str(e)}",
-                    "type": "proxy_error",
-                }
-            }).encode("utf-8")
-            self.send_response(502)
-            self._send_cors_headers()
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(err_msg)))
-            self.end_headers()
-            self.wfile.write(err_msg)
+            self._send_proxy_error(f"Proxy connection error: {e}")
 
     def _stream_response(self, resp):
         status_code = getattr(resp, "status", getattr(resp, "code", 200))
@@ -198,6 +222,7 @@ class GeminiPriorityProxyHandler(http.server.BaseHTTPRequestHandler):
             is_chunked = True
 
         self.end_headers()
+        self._response_started = True
 
         # Stream chunks to client in real-time
         try:
@@ -256,6 +281,7 @@ def main():
     server.upstream_url = args.upstream
     server.service_tier = args.tier
     server.api_key = args.api_key
+    server.upstream_timeout = DEFAULT_TIMEOUT
 
     print("=" * 60)
     print("[start] Gemini Priority Proxy is running!")
