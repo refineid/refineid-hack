@@ -19,10 +19,10 @@ Then point OpenCode to:
 import argparse
 import http.server
 import json
+import math
 import os
 import socketserver
 import sys
-import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -33,6 +33,19 @@ DEFAULT_UPSTREAM = os.environ.get(
 )
 DEFAULT_TIER = os.environ.get("SERVICE_TIER", "priority")
 DEFAULT_API_KEY = os.environ.get("GEMINI_API_KEY", "")
+def _env_timeout():
+    # Generations can idle for minutes before the first token arrives.
+    raw = os.environ.get("UPSTREAM_TIMEOUT", "600")
+    try:
+        value = float(raw)
+    except ValueError:
+        raise SystemExit(f"UPSTREAM_TIMEOUT must be seconds, got {raw!r}")
+    if not math.isfinite(value) or value <= 0:
+        raise SystemExit("UPSTREAM_TIMEOUT must be a positive number of seconds")
+    return value
+
+
+DEFAULT_TIMEOUT = _env_timeout()
 
 # Hop-by-hop headers that should not be forwarded
 HOP_BY_HOP = {
@@ -51,6 +64,29 @@ HOP_BY_HOP = {
 
 class ThreadedHttpServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
     daemon_threads = True
+
+
+class RelayStatusHandler(urllib.request.HTTPErrorProcessor):
+    """Hand every upstream status back for forwarding."""
+
+    def http_response(self, request, response):
+        return response
+
+    https_response = http_response
+
+
+def build_upstream_opener():
+    # HTTP(S) only: no file, ftp or data handler, and no redirect handler, so
+    # an upstream 3xx is relayed instead of followed to another host.
+    opener = urllib.request.OpenerDirector()
+    for handler in (
+        urllib.request.ProxyHandler(),
+        urllib.request.HTTPHandler(),
+        urllib.request.HTTPSHandler(),
+        RelayStatusHandler(),
+    ):
+        opener.add_handler(handler)
+    return opener
 
 
 class GeminiPriorityProxyHandler(http.server.BaseHTTPRequestHandler):
@@ -132,10 +168,51 @@ class GeminiPriorityProxyHandler(http.server.BaseHTTPRequestHandler):
 
         upstream_base = self.server.upstream_url.rstrip("/")
         clean_path = path.lstrip("/")
-        return f"{upstream_base}/{clean_path}" if clean_path else upstream_base
+
+        # Dot segments would leave the configured upstream path prefix.
+        segments = urllib.parse.unquote(clean_path).split("/")
+        if any(segment in (".", "..") or "\\" in segment for segment in segments):
+            raise ValueError("refusing dot segments in the request path")
+
+        target_url = f"{upstream_base}/{clean_path}" if clean_path else upstream_base
+
+        # The client controls only the path appended to the configured
+        # upstream, so the scheme can never be chosen by the request.
+        parsed = urllib.parse.urlsplit(target_url)
+        if parsed.scheme not in ("http", "https") or not parsed.hostname:
+            raise ValueError(f"refusing non-HTTP(S) upstream scheme {parsed.scheme!r}")
+        return target_url
+
+    def _send_proxy_error(self, message):
+        print(f"[fatal] [CONNECTION ERROR] {message}")
+        if getattr(self, "_response_started", False):
+            # Part of the body is already out: drop the connection so the
+            # client sees a truncated response instead of waiting forever.
+            self.close_connection = True
+            return
+        err_msg = json.dumps({
+            "error": {
+                "message": message,
+                "type": "proxy_error",
+            }
+        }).encode("utf-8")
+        try:
+            self.send_response(502)
+            self._send_cors_headers()
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(err_msg)))
+            self.end_headers()
+            self.wfile.write(err_msg)
+        except OSError:
+            self.close_connection = True
 
     def _forward_request(self, method: str, body: bytes | None):
-        target_url = self._resolve_target_url()
+        self._response_started = False
+        try:
+            target_url = self._resolve_target_url()
+        except ValueError as e:
+            self._send_proxy_error(f"Proxy configuration error: {e}")
+            return
         print(f"[forward] [FORWARD] {method} {self.path} -> {target_url}")
 
         req = urllib.request.Request(target_url, data=body, method=method)
@@ -155,25 +232,12 @@ class GeminiPriorityProxyHandler(http.server.BaseHTTPRequestHandler):
                 req.add_header("Content-Type", "application/json")
 
         try:
-            with urllib.request.urlopen(req) as resp:
+            with self.server.opener.open(
+                req, timeout=self.server.upstream_timeout
+            ) as resp:
                 self._stream_response(resp)
-        except urllib.error.HTTPError as e:
-            print(f"[error] [UPSTREAM ERROR] HTTP {e.code} for {target_url}")
-            self._stream_response(e)
         except Exception as e:
-            print(f"[fatal] [CONNECTION ERROR] {e}")
-            err_msg = json.dumps({
-                "error": {
-                    "message": f"Proxy connection error: {str(e)}",
-                    "type": "proxy_error",
-                }
-            }).encode("utf-8")
-            self.send_response(502)
-            self._send_cors_headers()
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(err_msg)))
-            self.end_headers()
-            self.wfile.write(err_msg)
+            self._send_proxy_error(f"Proxy connection error: {e}")
 
     def _stream_response(self, resp):
         status_code = getattr(resp, "status", getattr(resp, "code", 200))
@@ -198,6 +262,7 @@ class GeminiPriorityProxyHandler(http.server.BaseHTTPRequestHandler):
             is_chunked = True
 
         self.end_headers()
+        self._response_started = True
 
         # Stream chunks to client in real-time
         try:
@@ -256,6 +321,8 @@ def main():
     server.upstream_url = args.upstream
     server.service_tier = args.tier
     server.api_key = args.api_key
+    server.upstream_timeout = DEFAULT_TIMEOUT
+    server.opener = build_upstream_opener()
 
     print("=" * 60)
     print("[start] Gemini Priority Proxy is running!")
