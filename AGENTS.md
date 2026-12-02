@@ -91,13 +91,14 @@ apply. See "Rules of this repository" in the README.
 
 - Review is optional here: the agent decides whether a change needs
   one, for example code that parses what a card, a network, or a radio
-  sends. Once a review is required, use a premier frontier model from
-  a family distinct from every family that authored any part of the
-  diff; deep reviews -- protocol, cryptography, concurrency,
-  state-machine, security-critical, signing, or shared cross-platform
-  contract changes (and any change whose tier is unclear) -- require
-  at least two reviewers from distinct non-author families, running
-  all available eligible premier families in parallel.
+  sends. Once a review is required, use one premier frontier model
+  from a family distinct from every family that authored any part of
+  the diff. Run one reviewer at a time: never invoke two reviewers
+  for the same diff and never run reviewers in parallel. Deep reviews
+  -- protocol, cryptography, concurrency, state-machine,
+  security-critical, signing, or shared cross-platform contract
+  changes (and any change whose tier is unclear) -- follow the same
+  single-reviewer rule; ask the owner before adding a second reviewer.
 - Premier reviewers (as of 2026-11; pick families distinct from every
   authoring family at the strongest available reasoning tier):
   - **Anthropic**: `agy` with `claude-opus-5-5-high`
@@ -114,15 +115,14 @@ apply. See "Rules of this repository" in the README.
   the strongest currently available frontier model per family instead
   of using weaker reviewers while premier models are available.
 - Filter candidates first by family independence, authorization, and
-  availability, and fill required slots from eligible premier families
-  first. Use fallback harnesses -- `claude`, `opencode`, or `muse` --
-  only per unfilled required slot when no eligible premier family
-  remains available due to missing CLI, authorization, quota, outage,
-  or same-family exclusion, selecting the strongest listed model whose
-  training organization differs from every authoring family and from
-  every reviewer family already counted for the diff. If a change
-  needs review and the required independent reviewers cannot be
-  obtained, stop and report to the owner instead of merging unreviewed.
+  availability, and prefer an eligible premier family over a fallback
+  harness. Use fallback harnesses -- `claude`, `opencode`, or `muse`
+  -- only when no eligible premier family remains available due to
+  missing CLI, authorization, quota, outage, or same-family exclusion,
+  selecting the strongest listed model whose training organization
+  differs from every authoring family. If a change needs review and
+  the independent reviewer cannot be obtained, stop and report to the
+  owner instead of merging unreviewed.
 - A model family is the organization that trained the model (human-only
   authorship excludes no family). When a reviewer's family is
   uncertain, treat it as same-family and skip it; if an AI author's
