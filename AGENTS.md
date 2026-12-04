@@ -89,62 +89,46 @@ apply. See "Rules of this repository" in the README.
 
 ## Independent review
 
-- Review is optional here: the agent decides whether a change needs
-  one, for example code that parses what a card, a network, or a radio
-  sends. Once a review is required, use one premier frontier model
-  from a family distinct from every family that authored any part of
-  the diff. Run one reviewer at a time: never invoke two reviewers
-  for the same diff and never run reviewers in parallel. Deep reviews
-  -- protocol, cryptography, concurrency, state-machine,
-  security-critical, signing, or shared cross-platform contract
-  changes (and any change whose tier is unclear) -- follow the same
-  single-reviewer rule; ask the owner before adding a second reviewer.
-- Premier reviewers (as of 2026-11; pick families distinct from every
-  authoring family at the strongest available reasoning tier):
-  - **Anthropic**: `agy` with `claude-opus-5-5-high`
-    (Claude Opus 5.5 / High).
-  - **Google**: `agy` with `gemini-4-carbon-high` (or
-    `gemini-4-neon-xhigh` / `gemini-4-neon-high` if ranked higher).
-  - **OpenAI**: `codex exec` with `--model gpt-6.2-astra
-    -c model_reasoning_effort=xhigh` (GPT-6.2-Astra / xhigh;
-    maintainer-authorized for this project when installed and within
-    quota).
-- Frontier rankings and CLI catalogs evolve over time; agents may
-  check <https://artificialanalysis.ai> alongside each CLI's model
-  list (for example `agy models` or Codex's available models) to pick
-  the strongest currently available frontier model per family instead
-  of using weaker reviewers while premier models are available.
-- Filter candidates first by family independence, authorization, and
-  availability, and prefer an eligible premier family over a fallback
-  harness. Use fallback harnesses -- `claude`, `opencode`, or `muse`
-  -- only when no eligible premier family remains available due to
-  missing CLI, authorization, quota, outage, or same-family exclusion,
-  selecting the strongest listed model whose training organization
-  differs from every authoring family. If a change needs review and
-  the independent reviewer cannot be obtained, stop and report to the
-  owner instead of merging unreviewed.
-- A model family is the organization that trained the model (human-only
-  authorship excludes no family). When a reviewer's family is
-  uncertain, treat it as same-family and skip it; if an AI author's
-  family is uncertain, ask the owner.
-- Run every reviewer headless from an empty scratch directory,
-  supplying the diff in the prompt (reading any prompt file into a
-  variable or stream and checking that the read succeeded before
-  launching) and explicitly instructing it not to use any tools. Use
-  each CLI's strictest read-only sandbox and plan/no-edit mode -- for
-  example, on POSIX shells `command agy --sandbox --mode plan
-  --disable-slash-commands --model <model> -p "$prompt"` and
-  `command codex exec --ignore-user-config --model gpt-6.2-astra
-  -c model_reasoning_effort=xhigh --ephemeral --skip-git-repo-check
-  --sandbox read-only --json -o OUT_FILE - < PROMPT_FILE`; on Windows
-  PowerShell resolve executables directly via `& (Get-Command agy
-  -CommandType Application)` with `-p (Get-Content -Raw -ErrorAction
-  Stop PROMPT_FILE)` or pipe `Get-Content -Raw -ErrorAction Stop
-  PROMPT_FILE | & (Get-Command codex -CommandType Application) exec
-  ... -`. Always bypass shell aliases or functions that add
-  `--dangerously-skip-permissions`,
-  `--dangerously-bypass-approvals-and-sandbox`, `--full-auto`, or
-  `--yolo`, never grant write or auto-approval permissions, and frame
-  the request as a code review from the project's author.
-- Check every finding against the code. Fix the real ones and list the
-  rejected ones, with the reason, in the pull request description.
+Default to self-review for disposable experiments and freeform hacking. Escalate
+when an experiment affects a deep-review area below. Consider focused review
+for parsers of card, radio or network input and for code moving into production.
+
+The front agent chooses the review level from the effect of the complete change,
+the consequences of an error, and what the available checks establish.
+Only the front agent can close a change by self-review, including work delegated
+to a worker. Assess related edits together. If the effect remains uncertain,
+obtain independent review.
+
+- **Self-review** when the effect is bounded, readily understood and directly
+  verifiable. Inspect the final diff and run the relevant checks. Examples include
+  a link repair, a display-only typo in source, and a routine version refresh
+  from an unchanged trusted source with unchanged features and passing dependency gates.
+- **Focused review** when a bounded question would benefit from independent judgment.
+  Use one economical reviewer at ordinary effort. Give it the question, relevant
+  context and diff, e.g. whether a retry can deliver a callback twice.
+- **Deep review** for semantic changes to credential custody, trust decisions,
+  cryptography, signing, card retry behavior, protocol or shared cross-platform
+  contracts, security boundaries, release integrity (including CI security and build isolation), or
+  agent authority and review gates. Choose it also for consequential concurrency,
+  state-machine changes or uncertain interactions. Use one strong reviewer.
+  Reserve maximum reasoning effort for a specific difficulty the agent can name.
+
+Choose an authorized reviewer from a training organization distinct from every AI
+author of the diff. Skip candidates of unknown provenance and clarify unknown AI
+authorship before review. Respect quota and repository spending limits. If required
+review is unavailable, stop and report the blocker. Merge only after it passes. Run the normal validation
+gates at every tier and record the choice and its reason in one sentence in the
+existing PR or handoff.
+
+Run one reviewer at a time. The front agent closes a clean review or one where
+every finding has been refuted with evidence. Check each finding,
+explain rejected findings in the PR or handoff, implement accepted fixes and verify them.
+A directly verified correction can close the review. Apply the deep-review
+requirements to any newly introduced behavior. Only if the fixes materially
+change the design or leave a consequential question open may the front agent
+choose a different model for a further pass. Give it the revised diff, addressed
+findings and remaining question. Never commission parallel opinions or a second
+opinion on an unchanged diff.
+
+Use the [review recipe](.agents/skills/deep-code-review/SKILL.md) for isolated,
+read-only reviewer invocation.
